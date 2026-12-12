@@ -18,20 +18,38 @@ jobs:
       - name: Check Android Release Signing Secrets
         id: check_secrets
         env:
+          WEBVIEW_SECRET: ${{ secrets.WEBVIEW_SECRET }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Android release signing secrets are not configured yet. Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD in Settings -> Secrets and variables -> Actions, then re-run this workflow."
-            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-              exit 1
-            fi
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          fi
+          node -e '
+            const fs = require("fs");
+            const raw = process.env.WEBVIEW_SECRET || "";
+            const pick = (name, direct) => {
+              if (direct && direct.trim()) return direct.trim();
+              const m = raw.match(new RegExp(name + "\\s*(?:→|->|=|:)\\s*([^\\s\\r\\n]+)"));
+              return m ? m[1].trim() : "";
+            };
+            const pickBase64 = (direct) => {
+              if (direct && direct.trim()) return direct.replace(/\s+/g, "");
+              const idx = raw.indexOf("ANDROID_KEYSTORE_BASE64");
+              if (idx === -1) return "";
+              const tail = raw.slice(idx + "ANDROID_KEYSTORE_BASE64".length).replace(/^[\s→\-=:]+/, "");
+              return tail.replace(/[^A-Za-z0-9+/=]/g, "");
+            };
+            const alias = pick("ANDROID_KEY_ALIAS", process.env.ANDROID_KEY_ALIAS);
+            const storePass = pick("ANDROID_KEYSTORE_PASSWORD", process.env.ANDROID_KEYSTORE_PASSWORD);
+            const keyPass = pick("ANDROID_KEY_PASSWORD", process.env.ANDROID_KEY_PASSWORD) || storePass;
+            const b64 = pickBase64(process.env.ANDROID_KEYSTORE_BASE64);
+            const ok = Boolean(alias && storePass && keyPass && b64.length > 100);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, "ready=" + (ok ? "true" : "false") + "\n");
+            if (!ok) {
+              console.log("::warning::Missing signing credentials. Found alias=" + Boolean(alias) + " storePass=" + Boolean(storePass) + " keyPass=" + Boolean(keyPass) + " b64Len=" + b64.length);
+              if (process.env.GITHUB_EVENT_NAME === "workflow_dispatch") process.exit(1);
+            }
+          '
 
       - name: Set up Node.js
         if: steps.check_secrets.outputs.ready == 'true'
@@ -73,29 +91,52 @@ jobs:
       - name: Decode Release Keystore & Configure Signing
         if: steps.check_secrets.outputs.ready == 'true'
         env:
+          WEBVIEW_SECRET: ${{ secrets.WEBVIEW_SECRET }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > android/app/upload-keystore.p12
-          keytool -list -keystore android/app/upload-keystore.p12 -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" > /dev/null
           node -e '
             const fs = require("fs");
+            const { execFileSync } = require("child_process");
+            const raw = process.env.WEBVIEW_SECRET || "";
+            const pick = (name, direct) => {
+              if (direct && direct.trim()) return direct.trim();
+              const m = raw.match(new RegExp(name + "\\s*(?:→|->|=|:)\\s*([^\\s\\r\\n]+)"));
+              return m ? m[1].trim() : "";
+            };
+            const pickBase64 = (direct) => {
+              if (direct && direct.trim()) return direct.replace(/\s+/g, "");
+              const idx = raw.indexOf("ANDROID_KEYSTORE_BASE64");
+              const tail = raw.slice(idx + "ANDROID_KEYSTORE_BASE64".length).replace(/^[\s→\-=:]+/, "");
+              return tail.replace(/[^A-Za-z0-9+/=]/g, "");
+            };
+            const alias = pick("ANDROID_KEY_ALIAS", process.env.ANDROID_KEY_ALIAS);
+            const storePass = pick("ANDROID_KEYSTORE_PASSWORD", process.env.ANDROID_KEYSTORE_PASSWORD);
+            const keyPass = pick("ANDROID_KEY_PASSWORD", process.env.ANDROID_KEY_PASSWORD) || storePass;
+            const b64 = pickBase64(process.env.ANDROID_KEYSTORE_BASE64);
+
+            console.log("::add-mask::" + storePass);
+            console.log("::add-mask::" + keyPass);
+            fs.writeFileSync("android/app/upload-keystore.p12", Buffer.from(b64, "base64"));
+            execFileSync("keytool", ["-list", "-keystore", "android/app/upload-keystore.p12", "-storepass", storePass, "-alias", alias], { stdio: "ignore" });
+
+            fs.appendFileSync(process.env.GITHUB_ENV, "RESOLVED_KEY_ALIAS=" + alias + "\n");
+            fs.appendFileSync(process.env.GITHUB_ENV, "RESOLVED_STORE_PASS=" + storePass + "\n");
+            fs.appendFileSync(process.env.GITHUB_ENV, "RESOLVED_KEY_PASS=" + keyPass + "\n");
+
             const p = "android/app/build.gradle";
             let g = fs.readFileSync(p, "utf8");
             const releaseSigning = [
               "        release {",
               "            storeFile file(\"upload-keystore.p12\")",
-              "            storePassword System.getenv(\"ANDROID_KEYSTORE_PASSWORD\")",
-              "            keyAlias System.getenv(\"ANDROID_KEY_ALIAS\")",
-              "            keyPassword System.getenv(\"ANDROID_KEY_PASSWORD\")",
+              "            storePassword System.getenv(\"RESOLVED_STORE_PASS\")",
+              "            keyAlias System.getenv(\"RESOLVED_KEY_ALIAS\")",
+              "            keyPassword System.getenv(\"RESOLVED_KEY_PASS\")",
               "        }",
               ""
             ].join("\n");
-            if (!g.includes("signingConfigs {")) {
-              throw new Error("signingConfigs block not found in android/app/build.gradle");
-            }
             g = g.replace(/signingConfigs\s*\{/, "signingConfigs {\n" + releaseSigning);
             const updated = g.replace(
               /(buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?)signingConfig\s+signingConfigs\.debug/,
@@ -110,10 +151,6 @@ jobs:
       - name: Build Signed Android App Bundle (.aab)
         if: steps.check_secrets.outputs.ready == 'true'
         working-directory: ./android
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew bundleRelease --no-daemon -PreactNativeArchitectures=armeabi-v7a,arm64-v8a
