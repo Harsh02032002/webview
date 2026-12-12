@@ -29,8 +29,16 @@ jobs:
             const raw = process.env.WEBVIEW_SECRET || "";
             const pick = (name, direct) => {
               if (direct && direct.trim()) return direct.trim();
-              const m = raw.match(new RegExp(name + "\\s*(?:→|->|=|:)\\s*([^\\s\\r\\n]+)"));
-              return m ? m[1].trim() : "";
+              const lines = raw.split(/\r?\n/);
+              for (const line of lines) {
+                const idx = line.indexOf(name);
+                if (idx !== -1) {
+                  const rest = line.slice(idx + name.length).replace(/^[^A-Za-z0-9]+/, "").trim();
+                  const token = rest.split(/\s+/)[0] || "";
+                  if (token) return token;
+                }
+              }
+              return "";
             };
             const pickBase64 = (direct) => {
               if (direct && direct.trim()) return direct.replace(/\s+/g, "");
@@ -103,8 +111,16 @@ jobs:
             const raw = process.env.WEBVIEW_SECRET || "";
             const pick = (name, direct) => {
               if (direct && direct.trim()) return direct.trim();
-              const m = raw.match(new RegExp(name + "\\s*(?:→|->|=|:)\\s*([^\\s\\r\\n]+)"));
-              return m ? m[1].trim() : "";
+              const lines = raw.split(/\r?\n/);
+              for (const line of lines) {
+                const idx = line.indexOf(name);
+                if (idx !== -1) {
+                  const rest = line.slice(idx + name.length).replace(/^[^A-Za-z0-9]+/, "").trim();
+                  const token = rest.split(/\s+/)[0] || "";
+                  if (token) return token;
+                }
+              }
+              return "";
             };
             const pickBase64 = (direct) => {
               if (direct && direct.trim()) return direct.replace(/\s+/g, "");
