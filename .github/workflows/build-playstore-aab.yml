@@ -84,12 +84,15 @@ jobs:
             const fs = require("fs");
             const p = "android/app/build.gradle";
             let g = fs.readFileSync(p, "utf8");
-            const releaseSigning = `        release {
-            storeFile file("upload-keystore.p12")
-            storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
-            keyAlias System.getenv("ANDROID_KEY_ALIAS")
-            keyPassword System.getenv("ANDROID_KEY_PASSWORD")
-        }\n`;
+            const releaseSigning = [
+              "        release {",
+              "            storeFile file(\"upload-keystore.p12\")",
+              "            storePassword System.getenv(\"ANDROID_KEYSTORE_PASSWORD\")",
+              "            keyAlias System.getenv(\"ANDROID_KEY_ALIAS\")",
+              "            keyPassword System.getenv(\"ANDROID_KEY_PASSWORD\")",
+              "        }",
+              ""
+            ].join("\n");
             if (!g.includes("signingConfigs {")) {
               throw new Error("signingConfigs block not found in android/app/build.gradle");
             }
