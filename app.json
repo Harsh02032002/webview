@@ -14,11 +14,11 @@
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.roomforstay.app"
+      "bundleIdentifier": "com.roomforstay"
     },
     "android": {
-      "package": "com.roomforstay.app",
-      "versionCode": 3,
+      "package": "com.roomforstay",
+      "versionCode": 4,
       "permissions": [
         "android.permission.INTERNET",
         "android.permission.ACCESS_NETWORK_STATE"

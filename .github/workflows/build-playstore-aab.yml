@@ -1,0 +1,131 @@
+name: Build Play Store AAB
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-android-aab:
+    name: Build RoomForStay Signed Play Store AAB
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Android Release Signing Secrets
+        id: check_secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Android release signing secrets are not configured yet. Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD in Settings -> Secrets and variables -> Actions, then re-run this workflow."
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              exit 1
+            fi
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Node.js
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up JDK 17
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Accept Android SDK Licenses
+        if: steps.check_secrets.outputs.ready == 'true'
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
+
+      - name: Setup Gradle Cache
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install dependencies
+        if: steps.check_secrets.outputs.ready == 'true'
+        run: npm install --legacy-peer-deps
+
+      - name: Run TypeScript & Lint Checks
+        if: steps.check_secrets.outputs.ready == 'true'
+        run: |
+          npx tsc --noEmit
+          npx expo lint
+
+      - name: Generate Native Android Project (Expo Prebuild)
+        if: steps.check_secrets.outputs.ready == 'true'
+        run: npx expo prebuild --platform android --clean --no-install
+
+      - name: Decode Release Keystore & Configure Signing
+        if: steps.check_secrets.outputs.ready == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > android/app/upload-keystore.p12
+          keytool -list -keystore android/app/upload-keystore.p12 -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" > /dev/null
+          node -e '
+            const fs = require("fs");
+            const p = "android/app/build.gradle";
+            let g = fs.readFileSync(p, "utf8");
+            const releaseSigning = `        release {
+            storeFile file("upload-keystore.p12")
+            storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            keyAlias System.getenv("ANDROID_KEY_ALIAS")
+            keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+        }\n`;
+            if (!g.includes("signingConfigs {")) {
+              throw new Error("signingConfigs block not found in android/app/build.gradle");
+            }
+            g = g.replace(/signingConfigs\s*\{/, "signingConfigs {\n" + releaseSigning);
+            const updated = g.replace(
+              /(buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?)signingConfig\s+signingConfigs\.debug/,
+              "$1signingConfig signingConfigs.release"
+            );
+            if (updated === g) {
+              throw new Error("Could not switch release buildType from debug to release signingConfig");
+            }
+            fs.writeFileSync(p, updated, "utf8");
+          '
+
+      - name: Build Signed Android App Bundle (.aab)
+        if: steps.check_secrets.outputs.ready == 'true'
+        working-directory: ./android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew bundleRelease --no-daemon -PreactNativeArchitectures=armeabi-v7a,arm64-v8a
+
+      - name: Verify Signed AAB Certificate
+        if: steps.check_secrets.outputs.ready == 'true'
+        run: |
+          keytool -printcert -jarfile android/app/build/outputs/bundle/release/app-release.aab | head -n 10
+          cp android/app/build/outputs/bundle/release/app-release.aab ./RoomForStay-playstore.aab
+
+      - name: Upload Play Store AAB Artifact
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: RoomForStay-PlayStore-AAB
+          path: ./RoomForStay-playstore.aab
+          if-no-files-found: error
+          retention-days: 30
